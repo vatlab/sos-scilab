@@ -26,6 +26,16 @@ def homogeneous_type(seq):
 
 
 scilab_init_statements = r"""
+// Python expression for a string. The content is hex encoded because the result
+// is passed to eval() in SoS, so no character of the data may appear in it.
+function [repr] = sos_py_str(s)
+    hex = '';
+    if length(s) > 0
+        hex = strcat(msprintf('%02x\n', ascii(s)'));
+    end
+    repr = strcat(['bytes.fromhex(''', hex, ''').decode()']);
+endfunction
+
 function [repr] = sos_py_repr(obj)
 // % isnumeric(A) returns true if A is a numeric array and false otherwise.
 // % single Single-precision floating-point array
@@ -92,8 +102,8 @@ if type(obj) == 1
 // % char_arr_var
 elseif type(obj)==10 && ((size(obj, 'r')>1) ~= (size(obj, 'c')>1))
     repr = '[';
-    for i = obj
-        repr = strcat([repr, "r''", i, "'',"]);
+    for k = 1:size(obj, '*')
+        repr = strcat([repr, sos_py_str(obj(k)), ',']);
     end
     repr = part(repr, 1:length(repr)-1);
     repr = strcat([repr,']']);
@@ -101,15 +111,16 @@ elseif type(obj)==10 && ((size(obj, 'r')>1) ~= (size(obj, 'c')>1))
 
 // % string
 // done
-elseif type(obj)==10
-    repr =strcat(['r""',obj,'""']);
+elseif type(obj)==10 && size(obj, '*')==1
+    repr = sos_py_str(obj);
 // % structure
 // done
 elseif isstruct(obj)
     fields = fieldnames(obj);
     repr = '{';
-    for i=fields
-        repr = strcat([repr, '""', i, '"":', sos_py_repr(obj(i)), ',']);
+    for k = 1:size(fields, '*')
+        i = fields(k);
+        repr = strcat([repr, sos_py_str(i), ':', sos_py_repr(obj(i)), ',']);
     end
     repr = strcat([repr, '}']);
 
@@ -122,7 +133,7 @@ elseif iscell(obj)
     if size(obj,1)==1
         repr = '[';
         for i = 1:length(obj)
-            repr = strcat([repr, sos_py_repr(obj{i}), ','])
+            repr = strcat([repr, sos_py_repr(obj{i}), ',']);
         end
         //done
         repr = strcat([repr,']']);
@@ -175,6 +186,21 @@ endfunction
 """
 
 
+def scilab_string(value):
+    """Return a Scilab expression that evaluates to the string ``value``.
+
+    Scilab has no backslash escapes. Both kinds of quotes are escaped by doubling
+    them, and control characters are added with ascii().
+    """
+    parts = [
+        f'ascii({ord(part)})' if re.fullmatch(r'[\x00-\x1f\x7f]', part) else
+        "'" + part.replace("'", "''").replace('"', '""') + "'"
+        for part in re.split(r'([\x00-\x1f\x7f])', value)
+    ]
+    # parentheses keep the concatenation as one element inside [] and list()
+    return parts[0] if len(parts) == 1 else '(' + '+'.join(parts) + ')'
+
+
 class sos_scilab:
     supported_kernels = {'Scilab': ['scilab']}
     background_color = '#4bbbff'
@@ -191,7 +217,9 @@ class sos_scilab:
         #  by the scilab kernel.
         if isinstance(obj, bool):
             return r'%t' if obj else r'%f'
-        if isinstance(obj, (int, float, str, complex)):
+        if isinstance(obj, str):
+            return scilab_string(obj)
+        if isinstance(obj, (int, float, complex)):
             if isinstance(obj, complex):
                 if obj.imag > 0:
                     return repr(obj.real) + "+" + repr(obj.imag) + r'*%i'
@@ -204,8 +232,8 @@ class sos_scilab:
             # if the data is of homogeneous type, let us use []
 
             if homogeneous_type(obj):
-                return '[' + ' '.join(self._scilab_repr(x) for x in obj) + ']'
-            return 'list(' + ' '.join(self._scilab_repr(x) for x in obj) + ')'
+                return '[' + ','.join(self._scilab_repr(x) for x in obj) + ']'
+            return 'list(' + ','.join(self._scilab_repr(x) for x in obj) + ')'
         if obj is None:
             return r'%nan'
         if isinstance(obj, dict):
